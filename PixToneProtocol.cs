@@ -26,7 +26,10 @@ public static class PixToneProtocol
     public const uint MagicSettings = 0x54455356; // 'VSET' shuffle, repeat, wall, sleep, A/V sync
     public const uint MagicList = 0x54534C56;  // 'VLST' one page of a panel list
     public const uint MagicSpectrum = 0x43505356; // 'VSPC' band levels, board to host
+    public const uint MagicListLong = 0x58534C56; // 'VLSX' a panel list with long names
     public const int ListNameBytes = 28;
+    public const int ListLongNameBytes = 96;
+    public const int ListLongChunk = 12;
     public const int ListMax = 64;
     public const int ListChunk = 40;
     public const int CoverSize = 80;
@@ -37,6 +40,9 @@ public static class PixToneProtocol
     public const int PreviewHeightMax = 160;
     public const int PictureChunkBytes = 960;
     public const int PictureChunkBytesFast = 1440;
+    public const uint MagicJpeg = 0x47504A56; // 'VJPG' the wall picture as JPEG, for boards with "jpg":1
+    public const int JpegChunkBytes = 1400;
+    public const int JpegHeaderBytes = 16;
 
     public static byte[] AudioPacket(uint seq, uint sampleIndex, ushort flags, ReadOnlySpan<byte> pcm)
     {
@@ -104,6 +110,32 @@ public static class PixToneProtocol
     }
 
     /// <summary>One piece of an 80×80 RGB565 cover. A count of zero clears the slot.</summary>
+    /// <summary>
+    ///     One piece of a JPEG wall picture: 'VJPG', frame u8, index u8, count u8, pad u8, width u16, height u16,
+    ///     total bytes u32, then up to <see cref="JpegChunkBytes" /> bytes of the file. Piece i starts at
+    ///     i × JpegChunkBytes. Width and height are the picture's, for the board to size its canvas.
+    /// </summary>
+    public static IEnumerable<byte[]> JpegChunks(byte frame, int width, int height, byte[] jpeg)
+    {
+        var count = (jpeg.Length + JpegChunkBytes - 1) / JpegChunkBytes;
+        if (count is 0 or > 255) yield break;
+        for (var i = 0; i < count; i++)
+        {
+            var off = i * JpegChunkBytes;
+            var n = Math.Min(JpegChunkBytes, jpeg.Length - off);
+            var buf = new byte[JpegHeaderBytes + n];
+            BinaryPrimitives.WriteUInt32LittleEndian(buf, MagicJpeg);
+            buf[4] = frame;
+            buf[5] = (byte)i;
+            buf[6] = (byte)count;
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(8), (ushort)width);
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(10), (ushort)height);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(12), (uint)jpeg.Length);
+            jpeg.AsSpan(off, n).CopyTo(buf.AsSpan(JpegHeaderBytes));
+            yield return buf;
+        }
+    }
+
     public static byte[] CoverChunk(byte index, byte count, ReadOnlySpan<byte> rgb565)
     {
         var n = Math.Min(rgb565.Length, PictureChunkBytes);
@@ -162,9 +194,11 @@ public static class PixToneProtocol
     /// <summary>
     ///     Panel settings: flags, wall brightness 0–100, sleep minutes left, A/V sync in ms, and the
     ///     panel's alarm: minute of the day (-1 none) and weekdays (bit 0 Monday … bit 6 Sunday, 0 once).
+    ///     <paramref name="panelBrightness" /> 1–100 dims the panel's own screen with the wall (byte 13);
+    ///     -1 (0xFF) leaves it to the panel's own setting.
     /// </summary>
     public static byte[] SettingsPacket(PanelFlags flags, int brightness, int sleepMinutes, int syncMs,
-        int alarmMinute = -1, int alarmDays = 0)
+        int alarmMinute = -1, int alarmDays = 0, int panelBrightness = -1)
     {
         var buf = new byte[16];
         BinaryPrimitives.WriteUInt32LittleEndian(buf, MagicSettings);
@@ -175,6 +209,7 @@ public static class PixToneProtocol
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(10),
             alarmMinute is >= 0 and < 1440 ? (ushort)alarmMinute : (ushort)0xFFFF);
         buf[12] = (byte)(alarmDays & 0x7F);
+        buf[13] = panelBrightness < 0 ? (byte)0xFF : (byte)Math.Clamp(panelBrightness, 1, 100);
         return buf;
     }
 
@@ -192,27 +227,43 @@ public static class PixToneProtocol
 
     /// <summary>
     ///     A list for the panel as datagrams of up to <see cref="ListChunk"/> names (UTF-8, cut to
-    ///     27 bytes on a character boundary). <paramref name="active"/> is the playing entry or -1.
+    ///     27 bytes on a character boundary). <paramref name="active"/> is the playing entry or -1;
+    ///     <paramref name="defaultIndex"/> marks the default entry (the layout verpixeld starts with) in byte 10,
+    ///     0xFF for none. Byte 10 used to be padding, so older boards ignore it.
     /// </summary>
-    public static IEnumerable<byte[]> ListPackets(PanelList list, byte generation, IReadOnlyList<string> names, int active)
+    public static IEnumerable<byte[]> ListPackets(PanelList list, byte generation, IReadOnlyList<string> names, int active,
+        int defaultIndex = -1) =>
+        BuildList(MagicList, ListChunk, ListNameBytes, list, generation, names, active, defaultIndex);
+
+    /// <summary>
+    ///     The same list as 'VLSX' with names of up to 95 bytes, <see cref="ListLongChunk" /> per datagram, for
+    ///     panels with room to show them (sent next to 'VLST'; boards that do not know it drop it).
+    /// </summary>
+    public static IEnumerable<byte[]> LongListPackets(PanelList list, byte generation, IReadOnlyList<string> names,
+        int active, int defaultIndex = -1) =>
+        BuildList(MagicListLong, ListLongChunk, ListLongNameBytes, list, generation, names, active, defaultIndex);
+
+    private static IEnumerable<byte[]> BuildList(uint magic, int chunk, int nameBytes, PanelList list, byte generation,
+        IReadOnlyList<string> names, int active, int defaultIndex)
     {
         var total = Math.Min(names.Count, ListMax);
         var first = 0;
         do
         {
-            var count = Math.Min(ListChunk, total - first);
-            var buf = new byte[12 + count * ListNameBytes];
-            BinaryPrimitives.WriteUInt32LittleEndian(buf, MagicList);
+            var count = Math.Min(chunk, total - first);
+            var buf = new byte[12 + count * nameBytes];
+            BinaryPrimitives.WriteUInt32LittleEndian(buf, magic);
             buf[4] = (byte)list;
             buf[5] = generation;
             buf[6] = (byte)total;
             buf[7] = (byte)first;
             buf[8] = (byte)count;
             buf[9] = active is >= 0 and < ListMax ? (byte)active : (byte)0xFF;
+            buf[10] = defaultIndex is >= 0 and < ListMax ? (byte)defaultIndex : (byte)0xFF;
             for (var i = 0; i < count; i++)
             {
-                var raw = Utf8Cut(names[first + i], ListNameBytes - 1);
-                raw.CopyTo(buf.AsSpan(12 + i * ListNameBytes));
+                var raw = Utf8Cut(names[first + i], nameBytes - 1);
+                raw.CopyTo(buf.AsSpan(12 + i * nameBytes));
             }
             yield return buf;
             first += count;

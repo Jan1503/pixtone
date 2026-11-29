@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Channels;
 
 namespace PixTone;
 
@@ -13,6 +14,7 @@ public sealed class PixToneSender : IDisposable
 {
     private readonly UdpClient _udp = new();
     private readonly System.Net.IPEndPoint _remote;
+    private System.Net.IPEndPoint[] _mirrors = [];
     private readonly object _gate = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly object _clockGate = new();
@@ -66,6 +68,20 @@ public sealed class PixToneSender : IDisposable
         _remote = PixToneProtocol.Endpoint(host, port);
     }
 
+    /// <summary>
+    ///     Another board that gets every datagram as well, on the same schedule and with the same sequence
+    ///     numbers: several panels playing one stream. Answers (keys, spectrum) come from all of them.
+    /// </summary>
+    public void AddMirror(string host, int port = PixToneProtocol.Port)
+    {
+        var ep = PixToneProtocol.Endpoint(host, port);
+        lock (_gate)
+        {
+            if (ep.Equals(_remote) || _mirrors.Contains(ep)) return;
+            _mirrors = [.. _mirrors, ep];
+        }
+    }
+
     public void SetVolume(int volumePercent, bool mute) => Send(PixToneProtocol.VolumePacket(volumePercent, mute));
 
     public void SetTitle(string? title) => Send(PixToneProtocol.TitlePacket(title));
@@ -82,28 +98,66 @@ public sealed class PixToneSender : IDisposable
         return r.Buffer;
     }
 
+    /// <summary>How far ahead <see cref="PumpAsync" /> reads its source: 4 s.</summary>
+    public const int ReadAheadPackets = (int)(4000 / PixToneProtocol.PacketMs);
+
+    /// <summary>
+    ///     Sends a PCM stream on the 48 kHz schedule. A reader task keeps up to 4 s of the source in hand:
+    ///     network sources (YouTube through FFmpeg) arrive in bursts, and reading only as fast as sending left
+    ///     the pipe (about 340 ms) as the only reserve. A longer stall then stopped the stream and the catch-up
+    ///     came as one burst, which the boards heard as dropouts.
+    /// </summary>
     public async Task PumpAsync(Stream pcm, CancellationToken ct = default, Action? onFirstPacket = null)
     {
-        var packet = new byte[PixToneProtocol.PcmBytes];
-        TimeSpan? origin = null;
+        var ahead = Channel.CreateBounded<(byte[] Data, int Length)>(new BoundedChannelOptions(ReadAheadPackets)
+        {
+            SingleReader = true,
+            SingleWriter = true,
+            FullMode = BoundedChannelFullMode.Wait
+        });
+        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var reader = Task.Run(async () =>
+        {
+            try
+            {
+                while (!readCts.IsCancellationRequested)
+                {
+                    var buf = new byte[PixToneProtocol.PcmBytes];
+                    var n = 0;
+                    while (n < buf.Length)
+                    {
+                        var read = await pcm.ReadAsync(buf.AsMemory(n, buf.Length - n), readCts.Token).ConfigureAwait(false);
+                        if (read == 0) break;
+                        n += read;
+                    }
+                    if (n >= 8) await ahead.Writer.WriteAsync((buf, n & ~3), readCts.Token).ConfigureAwait(false);
+                    if (n < buf.Length) break; // end of the source
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                ahead.Writer.TryComplete();
+            }
+        }, readCts.Token);
+
+        try
+        {
+            TimeSpan? origin = null;
             var sent = 0;
             while (!ct.IsCancellationRequested)
             {
-                var n = 0;
-                while (n < packet.Length)
+                if (!ahead.Reader.TryRead(out var packet))
                 {
-                    var read = await pcm.ReadAsync(packet.AsMemory(n, packet.Length - n), ct).ConfigureAwait(false);
-                    if (read == 0)
-                    {
-                        if (n >= 8) SendPcm(packet.AsSpan(0, n & ~3));
-                        return;
-                    }
-                    n += read;
+                    if (!await ahead.Reader.WaitToReadAsync(ct).ConfigureAwait(false)) return; // source ended
+                    continue;
                 }
 
                 if (origin == null)
                 {
-                    SendPcm(packet);
+                    SendPcm(packet.Data.AsSpan(0, packet.Length));
                     origin = MediaNow;
                     onFirstPacket?.Invoke();
                     sent = 1;
@@ -115,9 +169,15 @@ public sealed class PixToneSender : IDisposable
                     await WaitUntil(due, ct).ConfigureAwait(false);
                 while (IsHeld)
                     await Task.Delay(20, ct).ConfigureAwait(false);
-                SendPcm(packet);
+                SendPcm(packet.Data.AsSpan(0, packet.Length));
                 sent++;
             }
+        }
+        finally
+        {
+            readCts.Cancel();
+            try { await reader.ConfigureAwait(false); } catch { /* ended */ }
+        }
     }
 
     /// <summary>Send one PCM packet on the shared 48 kHz schedule. Blocks until it is due.</summary>
@@ -176,6 +236,10 @@ public sealed class PixToneSender : IDisposable
     private void Send(byte[] datagram)
     {
         lock (_gate)
+        {
             _udp.Send(datagram, datagram.Length, _remote);
+            foreach (var mirror in _mirrors)
+                _udp.Send(datagram, datagram.Length, mirror);
+        }
     }
 }

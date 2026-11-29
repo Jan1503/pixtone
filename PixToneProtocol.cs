@@ -27,6 +27,7 @@ public static class PixToneProtocol
     public const uint MagicList = 0x54534C56;  // 'VLST' one page of a panel list
     public const uint MagicSpectrum = 0x43505356; // 'VSPC' band levels, board to host
     public const uint MagicListLong = 0x58534C56; // 'VLSX' a panel list with long names
+    public const uint MagicApi = 0x49504156;      // 'VAPI' the host's web address, for panels that use its API
     public const int ListNameBytes = 28;
     public const int ListLongNameBytes = 96;
     public const int ListLongChunk = 12;
@@ -145,6 +146,20 @@ public static class PixToneProtocol
         buf[5] = count;
         buf[6] = CoverSize;
         if (n > 0) rgb565[..n].CopyTo(buf.AsSpan(8));
+        return buf;
+    }
+
+    /// <summary>
+    ///     'VAPI' and the address of the host's web UI (e.g. "https://192.168.10.64:5006"), UTF-8, up to 200
+    ///     bytes. Panels with a browser use the host's API through it; the small boards drop it.
+    /// </summary>
+    public static byte[] ApiPacket(string url)
+    {
+        var raw = Encoding.UTF8.GetBytes(url ?? "");
+        if (raw.Length > 200) raw = raw[..200];
+        var buf = new byte[4 + raw.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf, MagicApi);
+        raw.CopyTo(buf.AsSpan(4));
         return buf;
     }
 

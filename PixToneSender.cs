@@ -15,6 +15,15 @@ public sealed class PixToneSender : IDisposable
     private readonly UdpClient _udp = new();
     private readonly System.Net.IPEndPoint _remote;
     private System.Net.IPEndPoint[] _mirrors = [];
+    private (System.Net.IPEndPoint Ep, int Delay)[] _redundant = [];
+
+    /// <summary>The second copy's default distance when the board gives none: 45 ms (6 packets).</summary>
+    public const int RedundancyDefaultMs = 45;
+
+    /// <summary>The longest distance a copy can have: the history holds 32 packets (240 ms).</summary>
+    public const int RedundancyMaxMs = 225;
+
+    private readonly (uint Seq, byte[] Data)?[] _history = new (uint, byte[])?[32];
     private readonly object _gate = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly object _clockGate = new();
@@ -80,6 +89,21 @@ public sealed class PixToneSender : IDisposable
             if (ep.Equals(_remote) || _mirrors.Contains(ep)) return;
             _mirrors = [.. _mirrors, ep];
         }
+    }
+
+    /// <summary>
+    ///     This board (the main one or a mirror) also gets every audio packet a second time,
+    ///     <paramref name="delayMs" /> later (rounded to whole 7.5 ms packets, 7.5 to 225 ms), without the
+    ///     discontinuity flag. A board that places packets by their sample index fills a gap Wi-Fi left with
+    ///     the copy before it plays it; a longer distance also covers longer radio pauses, as long as it stays
+    ///     well inside the board's jitter cushion. Costs one more stream (about 1.5 Mbit/s) to that board only.
+    /// </summary>
+    public void SetRedundant(string host, int delayMs = RedundancyDefaultMs, int port = PixToneProtocol.Port)
+    {
+        var ep = PixToneProtocol.Endpoint(host, port);
+        var delay = Math.Clamp((int)Math.Round(delayMs / PixToneProtocol.PacketMs), 1, _history.Length - 2);
+        lock (_gate)
+            _redundant = [.. _redundant.Where(r => !r.Ep.Equals(ep)), (ep, delay)];
     }
 
     public void SetVolume(int volumePercent, bool mute) => Send(PixToneProtocol.VolumePacket(volumePercent, mute));
@@ -229,8 +253,23 @@ public sealed class PixToneSender : IDisposable
         var flags = _discontinuity ? PixToneProtocol.FlagDiscontinuity : (ushort)0;
         _discontinuity = false;
         var frames = (uint)(pcm.Length / 4);
-        Send(PixToneProtocol.AudioPacket(_seq++, _sampleIndex, flags, pcm));
+        var seq = _seq++;
+        var packet = PixToneProtocol.AudioPacket(seq, _sampleIndex, flags, pcm);
+        Send(packet);
         _sampleIndex += frames;
+        if (_redundant.Length == 0) return;
+        // A new stream: copies of the old one must not follow it.
+        if (flags != 0) Array.Clear(_history);
+        var copy = (byte[])packet.Clone();
+        copy[12] = 0;   // flags off: a late copy must not restart the stream on the board
+        copy[13] = 0;
+        _history[seq % (uint)_history.Length] = (seq, copy);
+        lock (_gate)
+            foreach (var (ep, delay) in _redundant)
+            {
+                var old = _history[(seq - (uint)delay) % (uint)_history.Length];
+                if (old is { } o && o.Seq == seq - (uint)delay) _udp.Send(o.Data, o.Data.Length, ep);
+            }
     }
 
     private void Send(byte[] datagram)

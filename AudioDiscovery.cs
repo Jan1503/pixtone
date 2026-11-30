@@ -21,6 +21,19 @@ public sealed class AudioAnnouncement
 
     /// <summary>The board takes the wall picture as JPEG in its real size ('VJPG', "jpg":1 in /status).</summary>
     public bool Jpeg { get; init; }
+
+    /// <summary>
+    ///     What the board can show ("screen" in /status): 0 none (a speaker), 1 a small text screen (title and
+    ///     clock), 2 a full panel (the default when the field is missing). Below 2 the host sends no pictures,
+    ///     covers or lists.
+    /// </summary>
+    public int Screen { get; init; } = 2;
+
+    /// <summary>The board wants every audio packet twice ("dup":1, Wi-Fi boards that place by sample index).</summary>
+    public bool Redundant { get; init; }
+
+    /// <summary>How much later the second copy should come ("dupms", default 45 ms).</summary>
+    public int RedundantDelayMs { get; init; } = PixToneSender.RedundancyDefaultMs;
     public int Volume { get; init; }
     public bool Muted { get; init; }
     /// <summary>Seconds since the board started ("up"); a smaller value than before means it restarted.</summary>
@@ -104,6 +117,9 @@ public static class AudioDiscovery
                 WebPort = Int(r, "web", PixToneProtocol.WebPort),
                 PicturePort = Int(r, "pic", 0),
                 Jpeg = Int(r, "jpg", 0) != 0,
+                Screen = Math.Clamp(Int(r, "screen", 2), 0, 2),
+                Redundant = Int(r, "dup", 0) != 0,
+                RedundantDelayMs = Math.Clamp(Int(r, "dupms", PixToneSender.RedundancyDefaultMs), 8, PixToneSender.RedundancyMaxMs),
                 Volume = Int(r, "vol", 70),
                 Muted = Int(r, "mute", 0) != 0,
                 Uptime = Int(r, "up", 0),

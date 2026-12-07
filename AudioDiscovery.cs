@@ -29,6 +29,12 @@ public sealed class AudioAnnouncement
     /// </summary>
     public int Screen { get; init; } = 2;
 
+    /// <summary>
+    ///     The board shows the wall's live picture right now ("wall":1 in /status): it gets the picture even
+    ///     while music or radio play, when the host otherwise keeps it home.
+    /// </summary>
+    public bool ShowsWall { get; init; }
+
     /// <summary>The board wants every audio packet twice ("dup":1, Wi-Fi boards that place by sample index).</summary>
     public bool Redundant { get; init; }
 
@@ -38,6 +44,11 @@ public sealed class AudioAnnouncement
     public bool Muted { get; init; }
     /// <summary>Seconds since the board started ("up"); a smaller value than before means it restarted.</summary>
     public int Uptime { get; init; }
+    /// <summary>
+    ///     How long a sample stays in the board before it plays ("lat": jitter cushion + DMA, ms); 0 when the
+    ///     board does not say. Wi-Fi boards grow it after dropouts.
+    /// </summary>
+    public int LatencyMs { get; init; }
     public string Via { get; init; } = "";
 
     public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Host : Name;
@@ -118,11 +129,13 @@ public static class AudioDiscovery
                 PicturePort = Int(r, "pic", 0),
                 Jpeg = Int(r, "jpg", 0) != 0,
                 Screen = Math.Clamp(Int(r, "screen", 2), 0, 2),
+                ShowsWall = Int(r, "wall", 0) != 0,
                 Redundant = Int(r, "dup", 0) != 0,
                 RedundantDelayMs = Math.Clamp(Int(r, "dupms", PixToneSender.RedundancyDefaultMs), 8, PixToneSender.RedundancyMaxMs),
                 Volume = Int(r, "vol", 70),
                 Muted = Int(r, "mute", 0) != 0,
                 Uptime = Int(r, "up", 0),
+                LatencyMs = Math.Clamp(Int(r, "lat", 0), 0, 2000),
                 Via = via
             };
             return !string.IsNullOrEmpty(board.Host);

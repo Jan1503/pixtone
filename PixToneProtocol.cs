@@ -28,6 +28,7 @@ public static class PixToneProtocol
     public const uint MagicSpectrum = 0x43505356; // 'VSPC' band levels, board to host
     public const uint MagicListLong = 0x58534C56; // 'VLSX' a panel list with long names
     public const uint MagicApi = 0x49504156;      // 'VAPI' the host's web address, for panels that use its API
+    public const uint MagicAlert = 0x524C4156;    // 'VALR' doorbell or smoke alarm, for full panels
     public const int ListNameBytes = 28;
     public const int ListLongNameBytes = 96;
     public const int ListLongChunk = 12;
@@ -160,6 +161,24 @@ public static class PixToneProtocol
         var buf = new byte[4 + raw.Length];
         BinaryPrimitives.WriteUInt32LittleEndian(buf, MagicApi);
         raw.CopyTo(buf.AsSpan(4));
+        return buf;
+    }
+
+    /// <summary>
+    ///     'VALR': an alert for the full panels, sent about once a second while it lasts and as kind 0 (none)
+    ///     otherwise. id changes with every new alert. kind: 0 none, 1 doorbell, 2 smoke. flags: bit 0 a door
+    ///     camera, bit 1 the door can be opened, bits 2-3 how many door cameras. text: UTF-8, up to 96 bytes.
+    /// </summary>
+    public static byte[] AlertPacket(uint id, byte kind, byte flags, string? text)
+    {
+        var raw = Encoding.UTF8.GetBytes(text ?? "");
+        if (raw.Length > 96) raw = raw[..96];
+        var buf = new byte[10 + raw.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf, MagicAlert);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4), id);
+        buf[8] = kind;
+        buf[9] = flags;
+        raw.CopyTo(buf.AsSpan(10));
         return buf;
     }
 

@@ -29,6 +29,7 @@ public static class PixToneProtocol
     public const uint MagicListLong = 0x58534C56; // 'VLSX' a panel list with long names
     public const uint MagicApi = 0x49504156;      // 'VAPI' the host's web address, for panels that use its API
     public const uint MagicAlert = 0x524C4156;    // 'VALR' doorbell or smoke alarm, for full panels
+    public const uint MagicAlive = 0x564C4156;    // 'VALV' board to host once a second: still here
     public const int ListNameBytes = 28;
     public const int ListLongNameBytes = 96;
     public const int ListLongChunk = 12;
@@ -179,6 +180,18 @@ public static class PixToneProtocol
         buf[8] = kind;
         buf[9] = flags;
         raw.CopyTo(buf.AsSpan(10));
+        return buf;
+    }
+
+    /// <summary>
+    ///     'VALV', board to host about once a second to where the last <c>VPLY</c> came from: the board is there even
+    ///     while its <c>/status</c> answers slowly (Wi-Fi). Bytes 4-7: the board's uptime in seconds.
+    /// </summary>
+    public static byte[] AlivePacket(uint uptimeSeconds)
+    {
+        var buf = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf, MagicAlive);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4), uptimeSeconds);
         return buf;
     }
 

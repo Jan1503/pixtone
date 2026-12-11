@@ -51,6 +51,15 @@ public sealed class AudioAnnouncement
     public int LatencyMs { get; init; }
     public string Via { get; init; } = "";
 
+    /// <summary>What the board is ("board" in /status: "p4", "linux", an ESP32 name); empty on the RP2350 boards.</summary>
+    public string Board { get; init; } = "";
+
+    /// <summary>Wi-Fi signal in dBm ("rssi"); 0 when the board does not say or is on a cable.</summary>
+    public int Rssi { get; init; }
+
+    /// <summary>"lan", "wifi" or "" when the board does not say how it is connected.</summary>
+    public string Link { get; init; } = "";
+
     public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Host : Name;
 }
 
@@ -136,7 +145,10 @@ public static class AudioDiscovery
                 Muted = Int(r, "mute", 0) != 0,
                 Uptime = Int(r, "up", 0),
                 LatencyMs = Math.Clamp(Int(r, "lat", 0), 0, 2000),
-                Via = via
+                Via = via,
+                Board = Str(r, "board"),
+                Rssi = Math.Clamp(Int(r, "rssi", 0), -120, 0),
+                Link = LinkOf(r)
             };
             return !string.IsNullOrEmpty(board.Host);
         }
@@ -167,6 +179,18 @@ public static class AudioDiscovery
         }
         catch { /* no interfaces */ }
         return ips;
+    }
+
+    /// <summary>
+    ///     The RP2350 boards sit on a cable ("link" is the PHY state), the P4 names its interface ("lan" or
+    ///     "wifi"), the others only tell their Wi-Fi signal.
+    /// </summary>
+    private static string LinkOf(JsonElement r)
+    {
+        if (r.TryGetProperty("link", out var l) && l.ValueKind == JsonValueKind.Number) return "lan";
+        if (Str(r, "lan").Length > 0) return "lan";
+        if (Str(r, "wifi").Length > 0 || Str(r, "ssid").Length > 0 || Int(r, "rssi", 0) != 0) return "wifi";
+        return "";
     }
 
     private static string Str(JsonElement r, string name) =>

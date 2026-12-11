@@ -168,7 +168,8 @@ public static class PixToneProtocol
     /// <summary>
     ///     'VALR': an alert for the full panels, sent about once a second while it lasts and as kind 0 (none)
     ///     otherwise. id changes with every new alert. kind: 0 none, 1 doorbell, 2 smoke. flags: bit 0 a door
-    ///     camera, bit 1 the door can be opened, bits 2-3 how many door cameras. text: UTF-8, up to 96 bytes.
+    ///     camera, bit 1 the door can be opened, bits 2-3 how many door cameras, bit 7 quiet
+    ///     (a test: the boards play silence instead of the tones). text: UTF-8, up to 96 bytes.
     /// </summary>
     public static byte[] AlertPacket(uint id, byte kind, byte flags, string? text)
     {

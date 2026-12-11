@@ -123,10 +123,31 @@ public static class AudioDiscovery
             using var doc = JsonDocument.Parse(json);
             var r = doc.RootElement;
             var kind = Str(r, "kind");
-            if (!string.Equals(kind, AudioAnnouncement.KindValue, StringComparison.OrdinalIgnoreCase))
-                return false;
             var ip = Str(r, "ip");
             if (string.IsNullOrEmpty(ip)) ip = host;
+            // An LED wall that also plays sound (verpixeld-receiver) says so in an "audio" part of its status.
+            if (r.TryGetProperty("audio", out var part) && part.ValueKind == JsonValueKind.Object)
+            {
+                board = new AudioAnnouncement
+                {
+                    Host = ip,
+                    Name = Str(r, "name"),
+                    Version = Str(r, "ver"),
+                    UdpPort = Int(part, "udp", PixToneProtocol.Port),
+                    WebPort = Int(r, "web", PixToneProtocol.WebPort),
+                    Screen = 0,
+                    Volume = Int(part, "vol", 70),
+                    Muted = Int(part, "mute", 0) != 0,
+                    Uptime = Int(r, "up", 0),
+                    LatencyMs = Math.Clamp(Int(part, "lat", 0), 0, 2000),
+                    Via = via,
+                    Board = Str(r, "board")
+                };
+                return !string.IsNullOrEmpty(board.Host);
+            }
+
+            if (!string.Equals(kind, AudioAnnouncement.KindValue, StringComparison.OrdinalIgnoreCase))
+                return false;
             board = new AudioAnnouncement
             {
                 Kind = kind,

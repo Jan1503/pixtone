@@ -2,7 +2,7 @@
 
 Host-side sender for a verpixeld audio board. The library does not start FFmpeg and has no UI. The host feeds 48 kHz stereo s16le; this paces it onto UDP.
 
-The board is a second RP2350 with Ethernet, next to the LED panel. Discovery is `GET /status` on TCP 5000 (`kind` must be `verpixeld-audio`). Audio is UDP **7779**, not the panel port 7777.
+The board is a second RP2350 with Ethernet, next to the LED panel. Discovery is `GET /status` on TCP 5000 (`kind` must be `verpixeld-audio`, or the status has an `audio` object: an LED wall that also plays sound, such as [verpixeld-receiver](https://github.com/Jan1503/verpixeld-receiver)). Audio is UDP **7779**, not the panel port 7777.
 
 One datagram is 7.5 ms:
 

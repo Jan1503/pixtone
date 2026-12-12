@@ -13,8 +13,7 @@ namespace PixTone;
 public sealed class PixToneSender : IDisposable
 {
     private readonly UdpClient _udp = new();
-    private readonly System.Net.IPEndPoint _remote;
-    private System.Net.IPEndPoint[] _mirrors = [];
+    private System.Net.IPEndPoint[] _targets;
     private (System.Net.IPEndPoint Ep, int Delay)[] _redundant = [];
 
     /// <summary>The second copy's default distance when the board gives none: 45 ms (6 packets).</summary>
@@ -74,7 +73,7 @@ public sealed class PixToneSender : IDisposable
 
     public PixToneSender(string host, int port = PixToneProtocol.Port)
     {
-        _remote = PixToneProtocol.Endpoint(host, port);
+        _targets = [PixToneProtocol.Endpoint(host, port)];
     }
 
     /// <summary>
@@ -86,8 +85,21 @@ public sealed class PixToneSender : IDisposable
         var ep = PixToneProtocol.Endpoint(host, port);
         lock (_gate)
         {
-            if (ep.Equals(_remote) || _mirrors.Contains(ep)) return;
-            _mirrors = [.. _mirrors, ep];
+            if (!_targets.Contains(ep)) _targets = [.. _targets, ep];
+        }
+    }
+
+    /// <summary>
+    ///     Changes the boards while a stream runs. One that joins starts in the middle of it, one that is not in the
+    ///     list gets nothing from now on. With an empty list the schedule goes on and nobody hears it.
+    /// </summary>
+    public void SetTargets(IEnumerable<string> hosts, int port = PixToneProtocol.Port)
+    {
+        var targets = hosts.Select(h => PixToneProtocol.Endpoint(h, port)).Distinct().ToArray();
+        lock (_gate)
+        {
+            _targets = targets;
+            _redundant = [.. _redundant.Where(r => targets.Contains(r.Ep))];
         }
     }
 
@@ -276,9 +288,8 @@ public sealed class PixToneSender : IDisposable
     {
         lock (_gate)
         {
-            _udp.Send(datagram, datagram.Length, _remote);
-            foreach (var mirror in _mirrors)
-                _udp.Send(datagram, datagram.Length, mirror);
+            foreach (var target in _targets)
+                _udp.Send(datagram, datagram.Length, target);
         }
     }
 }

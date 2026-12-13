@@ -5,6 +5,9 @@ using System.Threading.Channels;
 
 namespace PixTone;
 
+/// <summary>Changes 48 kHz stereo s16le in place, right before it is sent.</summary>
+public delegate void PcmFilter(Span<byte> pcm);
+
 /// <summary>
 ///     Sends PixTone datagrams to one board. The caller feeds 48 kHz stereo s16le.
 ///     Packet n is due at the first send plus n × 7.5 ms. A late wakeup does not move
@@ -65,6 +68,13 @@ public sealed class PixToneSender : IDisposable
     }
 
     public bool IsPaused => IsHeld;
+
+    /// <summary>
+    ///     Gets every packet when it is due, so what it mixes in is heard at once and not after the 4 s
+    ///     <see cref="PumpAsync" /> has in hand. It must be quick and not throw.
+    /// </summary>
+    public PcmFilter? Filter { get; set; }
+
     private uint _seq;
     private uint _sampleIndex;
     private bool _discontinuity = true;
@@ -260,8 +270,9 @@ public sealed class PixToneSender : IDisposable
         }
     }
 
-    private void SendPcm(ReadOnlySpan<byte> pcm)
+    private void SendPcm(Span<byte> pcm)
     {
+        Filter?.Invoke(pcm);
         var flags = _discontinuity ? PixToneProtocol.FlagDiscontinuity : (ushort)0;
         _discontinuity = false;
         var frames = (uint)(pcm.Length / 4);

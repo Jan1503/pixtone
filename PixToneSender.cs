@@ -243,7 +243,8 @@ public sealed class PixToneSender : IDisposable
         {
             if (IsHeld) { Thread.Sleep(20); continue; }
             var left = due - MediaNow;
-            if (left > TimeSpan.FromMilliseconds(2)) Thread.Sleep(1);
+            if (PreciseSleep.Available) PreciseSleep.Sleep(left);
+            else if (left > TimeSpan.FromMilliseconds(2)) Thread.Sleep(1);
             else Thread.SpinWait(40);
         }
         SendPcm(pcm);
@@ -263,7 +264,15 @@ public sealed class PixToneSender : IDisposable
                 continue;
             }
             var left = due - MediaNow;
-            if (left > TimeSpan.FromMilliseconds(12))
+            if (PreciseSleep.Available)
+            {
+                // A packet is 7.5 ms. Spinning the last 12 ms before each one kept a pool thread busy all the
+                // time. Linux: sleep exactly instead (at most one packet, ~7.5 ms; longer waits in steps so a
+                // cancel or hold is seen). Task.Delay is no option: it often woke 15-20 ms late and the
+                // packets went out in clumps.
+                PreciseSleep.Sleep(left < TimeSpan.FromMilliseconds(20) ? left : TimeSpan.FromMilliseconds(20));
+            }
+            else if (left > TimeSpan.FromMilliseconds(12))
                 await Task.Delay(8, ct).ConfigureAwait(false);
             else
                 Thread.SpinWait(40);
